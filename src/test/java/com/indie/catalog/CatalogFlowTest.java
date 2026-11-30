@@ -71,7 +71,13 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -483,8 +489,9 @@ class CatalogFlowTest extends PostgresTest {
         cartService.put(USER, extra[0], 1);
         cartService.put(USER, extra[1], 1);
         assertCode(() -> cartService.put(USER, extra[2], 1), CartErrorCode.CART_FULL);            // 옵션 3가지까지 (테스트 설정)
-        assertThat(cartService.put(USER, shop.lpOption, 10).items()).hasSize(3);                 // 담긴 옵션의 수량 변경은 가능
-        assertCode(() -> cartService.put(USER, shop.lpOption, 11), CommonErrorCode.INVALID_REQUEST);
+        assertThat(cartService.put(USER, shop.lpOption, 5).items()).hasSize(3);                  // 담긴 옵션의 수량 변경은 가능 (재고 5)
+        assertCode(() -> cartService.put(USER, shop.lpOption, 6), ProductErrorCode.OUT_OF_STOCK);  // 재고보다 많이 늘리기
+        assertCode(() -> cartService.put(USER, shop.lpOption, 11), CartErrorCode.CART_FULL);      // 옵션당 상한
         assertCode(() -> cartService.put(USER, 999_999L, 1), ProductErrorCode.OPTION_NOT_FOUND);
         assertThat(cartService.get(502L).items()).isEmpty();                                     // 남의 장바구니는 보이지 않음
 
@@ -497,8 +504,8 @@ class CatalogFlowTest extends PostgresTest {
         List<String> metrics = events(UserMetrics.TOPIC).stream()
                 .map(m -> m.get("metricType").asText() + " " + m.get("metricValue").asInt()).toList();
         assertThat(metrics).hasSize(8)
-                .startsWith("CART_ADD 1", "CART_ADD 1", "CART_ADD 1", "CART_ADD 1", "CART_ADD 8", "CART_REMOVE 1");
-        assertThat(metrics.subList(6, 8)).containsExactlyInAnyOrder("CART_REMOVE 10", "CART_REMOVE 1");   // 비우기 - 담긴 순서와 무관
+                .startsWith("CART_ADD 1", "CART_ADD 1", "CART_ADD 1", "CART_ADD 1", "CART_ADD 3", "CART_REMOVE 1");
+        assertThat(metrics.subList(6, 8)).containsExactlyInAnyOrder("CART_REMOVE 5", "CART_REMOVE 1");   // 비우기 - 담긴 순서와 무관
         JsonNode first = events(UserMetrics.TOPIC).get(0);
         assertThat(first.get("userId").asLong()).isEqualTo(USER);
         assertThat(first.get("targetType").asText()).isEqualTo("PHYSICAL_ALBUM");
@@ -509,6 +516,98 @@ class CatalogFlowTest extends PostgresTest {
         cartService.clear(USER);                                                                  // 탈퇴 정리는 회원이 뺀 것이 아님
         assertThat(cartService.get(USER).items()).isEmpty();
         assertThat(events(UserMetrics.TOPIC)).hasSize(9);                                         // 담기 1건만 늘어남
+    }
+
+    /** 상품 화면 담기 - 담긴 옵션이면 더하고, 옵션당 상한과 재고 안에서만. 수량 변경(put)은 늘릴 때만 재고를 봄 */
+    @Test
+    void cartAddSumsQuantityWithinLimitAndStock() {
+        Shop shop = shop();                                                                       // LP 재고 5, 티셔츠 재고 3
+        long[] extra = extraOptions(shop.artistId, 2);                                            // 재고 5
+
+        assertThat(qtyIn(cartService.add(USER, shop.lpOption, 1), shop.lpOption)).isEqualTo(1);
+        CartView cart = cartService.add(USER, shop.lpOption, 1);                                  // 다시 담으면 더함
+        assertThat(cart.items()).hasSize(1);
+        assertThat(qtyIn(cart, shop.lpOption)).isEqualTo(2);
+        assertThat(cart.totalPrice()).isEqualTo(84000);
+        assertThat(qtyIn(cartService.add(USER, shop.lpOption, 3), shop.lpOption)).isEqualTo(5);   // 재고만큼
+        assertCode(() -> cartService.add(USER, shop.lpOption, 1), ProductErrorCode.OUT_OF_STOCK);
+        assertCode(() -> cartService.add(USER, shop.goodsOption, 4), ProductErrorCode.OUT_OF_STOCK);
+        assertThat(qtyIn(cartService.add(USER, shop.goodsOption, 3), shop.goodsOption)).isEqualTo(3);
+
+        // 옵션당 상한 10 - 재고가 넉넉해도 더한 수량이 10 을 넘으면 CART_FULL
+        jdbc.update("UPDATE stock SET qty = 50 WHERE option_id = ?", shop.lpOption);
+        assertThat(qtyIn(cartService.add(USER, shop.lpOption, 5), shop.lpOption)).isEqualTo(10);
+        assertCode(() -> cartService.add(USER, shop.lpOption, 1), CartErrorCode.CART_FULL);
+        assertCode(() -> cartService.add(USER, extra[0], 11), CartErrorCode.CART_FULL);
+
+        // 종류 상한 3 (테스트 설정) - 새 옵션은 막히고 담긴 옵션 더하기는 됨
+        cartService.add(USER, extra[0], 1);
+        assertCode(() -> cartService.add(USER, extra[1], 1), CartErrorCode.CART_FULL);
+        assertThat(qtyIn(cartService.add(USER, extra[0], 1), extra[0])).isEqualTo(2);
+        assertCode(() -> cartService.add(USER, 999_999L, 1), ProductErrorCode.OPTION_NOT_FOUND);
+
+        // 품절(재고 0)은 담을 수 없음
+        jdbc.update("UPDATE stock SET qty = 0 WHERE option_id = ?", extra[1]);
+        assertCode(() -> cartService.add(502L, extra[1], 1), ProductErrorCode.OUT_OF_STOCK);
+        assertThat(cartService.get(502L).items()).isEmpty();
+
+        // 담은 뒤 재고가 줄어도 줄이기, 그대로 두기는 되고 늘리기만 막힘
+        jdbc.update("UPDATE stock SET qty = 2 WHERE option_id = ?", shop.lpOption);
+        assertThat(qtyIn(cartService.put(USER, shop.lpOption, 9), shop.lpOption)).isEqualTo(9);
+        assertThat(qtyIn(cartService.put(USER, shop.lpOption, 9), shop.lpOption)).isEqualTo(9);
+        assertCode(() -> cartService.put(USER, shop.lpOption, 10), ProductErrorCode.OUT_OF_STOCK);
+        assertCode(() -> cartService.add(USER, shop.lpOption, 1), ProductErrorCode.OUT_OF_STOCK);
+
+        // 담기도 회원이 바꾼 수량만큼 user.metric - 실패한 요청, 같은 수량으로 덮어쓰기는 남기지 않음
+        List<String> metrics = events(UserMetrics.TOPIC).stream()
+                .map(m -> m.get("metricType").asText() + " " + m.get("metricValue").asInt()).toList();
+        assertThat(metrics).containsExactly("CART_ADD 1", "CART_ADD 1", "CART_ADD 3", "CART_ADD 3", "CART_ADD 5",
+                "CART_ADD 1", "CART_ADD 1", "CART_REMOVE 1");
+    }
+
+    /** 같은 옵션을 동시에 여러 번 담아도 수량이 사라지거나 상한, 재고를 넘지 않음 */
+    @Test
+    void concurrentCartAddsStayWithinLimitAndStock() throws Exception {
+        Shop shop = shop();                                                                       // 티셔츠 재고 3
+        jdbc.update("UPDATE stock SET qty = 50 WHERE option_id = ?", shop.lpOption);
+
+        assertThat(addConcurrently(USER, shop.lpOption, 16, CartErrorCode.CART_FULL)).isEqualTo(10);
+        assertThat(qtyIn(cartService.get(USER), shop.lpOption)).isEqualTo(10);
+        assertThat(addConcurrently(USER, shop.goodsOption, 16, ProductErrorCode.OUT_OF_STOCK)).isEqualTo(3);
+        assertThat(qtyIn(cartService.get(USER), shop.goodsOption)).isEqualTo(3);
+    }
+
+    /** times 개 요청이 동시에 1개씩 담기 - 성공 수. 실패는 모두 expected 코드여야 함 */
+    private int addConcurrently(long userId, long optionId, int times, BaseErrorCode expected) throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(times);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<Boolean>> results = new ArrayList<>();
+        try {
+            for (int i = 0; i < times; i++) {
+                results.add(pool.submit(() -> {
+                    start.await();
+                    try {
+                        cartService.add(userId, optionId, 1);
+                        return true;
+                    } catch (GeneralException e) {
+                        assertThat(e.getErrorCode()).isEqualTo(expected);
+                        return false;
+                    }
+                }));
+            }
+            start.countDown();
+            int ok = 0;
+            for (Future<Boolean> result : results) {
+                if (result.get(60, TimeUnit.SECONDS)) ok++;
+            }
+            return ok;
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private static int qtyIn(CartView cart, long optionId) {
+        return cart.items().stream().filter(l -> l.optionId() == optionId).mapToInt(CartLine::qty).findFirst().orElse(0);
     }
 
     // ── 주문

@@ -5,6 +5,7 @@
 > 전 서비스 공통의 남은 일은 `indie-msa/docs/v2_후속_작업.md`, 전체 API 는 `indie-msa/docs/v2_API_명세서.md`, 프론트 확인 사항은 `indie-msa/docs/v2_프론트_체크사항.md` 에 있습니다.
 > 마지막 장(12장)에 배포 전에 확인할 것과 아직 정하지 않은 것을 모았습니다.
 > ✏️ 11/26 상품 상세 설명 `product.description`(굿즈 · 판본 공통) · 상세 이미지 `product_detail_image` — 2.2 · 5.6 · 7.2 · 7.3 (PR #51 · #53).
+> ✏️ 12/01 **장바구니 담기 `POST /api/cart/items/{optionId}`** — 이미 담긴 옵션이면 수량을 더합니다. `PUT` 은 장바구니 화면 수량 변경(최종 수량)으로 그대로. 담기 · 수량 늘리기는 옵션당 10개(409 `CART_FULL`)와 그 시점 재고(409 `OUT_OF_STOCK`) 안에서만 — 5.4 · 8장.
 > ✏️ 11/27 **상세 이미지를 뺐습니다** — `product_detail_image` 테이블 · 상품 상세 `detailImageUrls` · 관리자 등록 · 수정 · 수집의 `detail_image_urls` 모두 (보내면 무시). 상품 이미지는 대표 이미지 `thumbnail_url` 하나, 상세 설명 `description` 은 그대로.
 
 ## 0. 한눈에 보기
@@ -136,7 +137,7 @@ CHECK 제약: 모든 enum 컬럼의 값 목록, `price >= 0`, `stock.qty >= 0`, 
 | 새 옵션에는 재고 행이 반드시 생김 (1:1) | `ProductService.upsertOptions` |
 | 주문 금액은 옵션 가격으로만 계산 (요청에 금액 없음) | `OrderService.reserve` |
 | 한 주문에 같은 옵션 두 번 금지 · 가짓수 · 수량 상한 | `OrderService.validate` |
-| 장바구니 가짓수 · 수량 상한 (주문과 같은 값) | `CartService.put` |
+| 장바구니 가짓수 · 수량 상한 (주문과 같은 값) · ✏️ 12/01 담기 · 늘리기는 재고 안 | `CartService.add` · `CartService.put` |
 | 재고는 음수가 될 수 없음 | `qty >= n` 조건부 UPDATE + CHECK |
 | 주문 상태 전이는 한 번만 | 조건부 UPDATE (5.3) |
 
@@ -166,6 +167,7 @@ global/
 | 장르 필터 | QueryDSL + `array_contains` 템플릿 → `genres @> …` (GIN) |
 | 검색 유사도 | QueryDSL + `function('public.similarity', …)` 템플릿 |
 | 장바구니 담기 | HQL `insert … on conflict (userId, optionId) do update` |
+| ✏️ 12/01 장바구니 더하기 | HQL `… do update set qty = qty + excluded.qty where qty + excluded.qty <= :cap` — 더하기와 상한 확인이 한 문장 (동시 요청도) |
 | outbox 릴레이 잠금 | QueryDSL + `PESSIMISTIC_WRITE` + lock timeout `-2`(SKIP LOCKED) |
 
 템플릿 문자열 두 곳(`array_contains` · `similarity`)과 HQL 한 곳은 컴파일로 검증되지 않습니다. 대신 실제 PostgreSQL 로 도는 테스트가 확인합니다 (10장).
@@ -200,8 +202,14 @@ Payment 는 바꾸지 않았습니다. Payment 가 내는 `payment.cancelled` �
 
 ### 5.4 장바구니
 
-- 담기는 **수량을 더하지 않고 덮어씁니다** (`PUT`, 멱등). 같은 옵션을 다시 담으면 한 줄에 수량만 바뀝니다.
-- 재고는 읽기만 합니다. 차감은 주문 생성 때만 합니다.
+- ~~담기는 **수량을 더하지 않고 덮어씁니다** (`PUT`, 멱등). 같은 옵션을 다시 담으면 한 줄에 수량만 바뀝니다.~~
+- ✏️ 12/01 담기와 수량 변경을 나눴습니다. 같은 옵션은 한 줄이고(PK `user_id`, `option_id`), 있는지는 DB 가 정합니다.
+  - `POST /api/cart/items/{optionId}` `{ "qty": n }` — 상품 화면 담기. 이미 담긴 옵션이면 **지금 수량에 더합니다** (없으면 새 줄). 두 번 보내면 두 번 더해집니다.
+  - `PUT /api/cart/items/{optionId}` `{ "qty": n }` — 장바구니 화면 수량 변경. **최종 수량으로 덮어씁니다** (멱등).
+- 담기 · 수량 늘리기는 옵션당 10개(409 `CART_FULL`)와 그 시점 재고(409 `OUT_OF_STOCK`, 품절 포함) 안에서만 됩니다. 20가지가 찬 뒤 새 옵션도 409 `CART_FULL`.
+- 수량 줄이기와 같은 수량은 재고와 상관없이 됩니다 — 담은 뒤 재고가 줄어도 장바구니에서 낮출 수 있게.
+- 더하기와 상한 확인은 SQL 한 문장입니다. 같은 옵션을 동시에 눌러도 행 잠금 뒤 최신 수량으로 다시 확인해서, 수량이 사라지거나 상한 · 재고를 넘지 않습니다.
+- 재고는 읽기만 합니다. 차감은 주문 생성 때만 합니다 — 장바구니는 재고를 잡아 두지 않아 주문할 때 다시 확인합니다.
 - 응답에는 지금 가격 · 재고 · 품절 여부가 함께 나갑니다. 금액은 주문할 때 다시 계산합니다.
 - 주문이 확정되면 그 옵션들이 장바구니에서 빠집니다.
 - 회원이 탈퇴하면(`user.withdrawn`) 장바구니를 지우고 결제 대기 주문을 취소합니다. 확정 · 환불된 주문과 배송 정보는 남깁니다.
@@ -252,7 +260,8 @@ Payment 는 바꾸지 않았습니다. Payment 가 내는 `payment.cancelled` �
 | `GET /api/catalog/products?ids=` | 변경 | 위와 같은 모양의 목록 |
 | `GET /api/catalog/search` | 유지 | 경로 · 응답 모양 그대로 (내부 구현만 바뀜) |
 | `GET /api/cart` | **신규** | 내 장바구니 (`items[]` · `totalPrice`) |
-| `PUT /api/cart/items/{optionId}` | **신규** | 본문 `{ "qty": n }` — 담기 · 수량 변경 (최종 수량) |
+| `POST /api/cart/items/{optionId}` | ✏️ 12/01 **신규** | 본문 `{ "qty": n }` — 담기 (이미 담긴 옵션이면 더함). 409 `CART_FULL`(옵션당 10개 · 20가지) · `OUT_OF_STOCK`(재고보다 많음) |
+| `PUT /api/cart/items/{optionId}` | **신규** | 본문 `{ "qty": n }` — ~~담기 ·~~ 수량 변경 (최종 수량) · ✏️ 12/01 10개 초과는 400 → 409 `CART_FULL`, 늘릴 때 재고 초과는 409 `OUT_OF_STOCK` |
 | `DELETE /api/cart/items/{optionId}` | **신규** | 한 줄 빼기 (없어도 성공) |
 | `DELETE /api/cart` | **신규** | 비우기 |
 | `POST /api/catalog/orders` | 변경 | `items[].productId` → **`items[].optionId`** |
@@ -378,7 +387,7 @@ enum 파라미터에 목록 밖 값을 주면 400 입니다. 장바구니는 조
 
 | metricType | 언제 | targetType · targetId | metricValue | properties |
 |---|---|---|---|---|
-| CART_ADD · CART_REMOVE | `PUT /api/cart/items/{optionId}` · `DELETE /api/cart/items/{optionId}` · `DELETE /api/cart` — 수량이 바뀐 경우만 | PHYSICAL_ALBUM · GOODS 상품 ID | 늘어난 · 줄어든 수량 | `optionId` |
+| CART_ADD · CART_REMOVE | `POST` · `PUT /api/cart/items/{optionId}` · `DELETE /api/cart/items/{optionId}` · `DELETE /api/cart` — 수량이 바뀐 경우만 | PHYSICAL_ALBUM · GOODS 상품 ID | 늘어난 · 줄어든 수량 | `optionId` |
 | SEARCH | `/api/catalog/search/artists` · `physical-albums` · `goods` — 로그인 · 검색어 있음 · 첫 페이지만 | 검색한 탭 · null | 1 | `keyword` |
 
 - 장바구니는 변경과 같은 트랜잭션입니다 — 실패한 요청은 남지 않습니다. 주문 확정 · 탈퇴로 빠지는 것은 회원이 뺀 것이 아니라 남기지 않습니다.
@@ -409,8 +418,8 @@ enum 파라미터에 목록 밖 값을 주면 400 입니다. 장바구니는 조
 | 테스트 | 건수 | 확인하는 것 |
 |---|---|---|
 | `CatalogSchemaTest` | 11 | Flyway 이력이 V1 · V2 둘인지 · `ddl-auto: validate` 로 엔티티 ↔ 스키마 일치 · CHECK 값 목록 = Java enum · enum 배열 저장/조회 · 장르 필터 · 검색(트라이그램 · `%` 는 글자 그대로) · 재고 5개에 동시 주문 20건 → 5건만 성공 · 장바구니 upsert · outbox SKIP LOCKED · 주문 상태 전이 |
-| `CatalogFlowTest` | 11 | 관리자 상품 등록 · 수정 · 옵션(이름 변경) · 재고 조정과 주문 취소 대행(11/13) · 재고 설정과 숫자 사이즈 `"0"` 저장(11/18). 수집 → 조회 → 장바구니 → 주문 · 환불. 이벤트 payload 필드, 값이 안 바뀌면 이벤트 없음, 트랙 id 유지, 옵션 규칙 위반 거절, 재고 부족 · 결제 준비 실패 시 재고 복구, 취소 뒤 환불 정정(재고 이중 복구 없음), 만료 · 탈퇴 |
-| `CatalogApiTest` | 1 | 앱 전체 기동 + HTTP — enum 파라미터 · JSON 필드 · 장바구니 · 주문 요청 모양 · 캐시(Redis) 없이 조회 · Payment 불통 시 503 과 재고 복구 |
+| `CatalogFlowTest` | 11 | 관리자 상품 등록 · 수정 · 옵션(이름 변경) · 재고 조정과 주문 취소 대행(11/13) · 재고 설정과 숫자 사이즈 `"0"` 저장(11/18). 수집 → 조회 → 장바구니 → 주문 · 환불. 이벤트 payload 필드, 값이 안 바뀌면 이벤트 없음, 트랙 id 유지, 옵션 규칙 위반 거절, 재고 부족 · 결제 준비 실패 시 재고 복구, 취소 뒤 환불 정정(재고 이중 복구 없음), 만료 · 탈퇴 · ✏️ 12/01 장바구니 더하기 · 재고 · 동시 담기 16건(상한 10 · 재고 3 넘지 않음) |
+| `CatalogApiTest` | 1 | 앱 전체 기동 + HTTP — enum 파라미터 · JSON 필드 · 장바구니 · 주문 요청 모양 · 캐시(Redis) 없이 조회 · Payment 불통 시 503 과 재고 복구 · ✏️ 12/01 장바구니 `POST` 더하기 · 409 코드 |
 | `OptionRuleTest` | 3 | LP · CD/카세트 · 굿즈 옵션 규칙 |
 | `SearchServiceTest` · `InternalTokenFilterTest` | 1 · 14 | 검색 / 내부 토큰 — 관리자(`studio`) 토큰은 `/internal/admin/**` 만 열고 수집 API 는 못 엽니다(11/13) |
 
@@ -441,7 +450,7 @@ enum 파라미터에 목록 밖 값을 주면 400 입니다. 장바구니는 조
 
 - ① 발매 알림 기간 30일 (`app.event.release-window-days`).
 - ② `goods.released` 는 굿즈가 새로 등록되면 항상 나갑니다 (굿즈에는 발매일이 없음). 처음 대량 수집할 때 팔로워에게 알림이 몰릴 수 있습니다.
-- ③ 장바구니 상한은 주문 상한을 그대로 씁니다 (옵션 20가지 · 옵션당 10개).
+- ③ 장바구니 상한은 주문 상한을 그대로 씁니다 (옵션 20가지 · 옵션당 10개). ✏️ 12/01 담기 · 늘리기는 재고 안에서만.
 - ④ ~~concert 의 장르 표기~~ → 11/13 결정: concert 의 장르도 catalog 의 `Genre` 목록을 씁니다 (6장).
 - ⑤ ~~`app.internal.allowed-issuers: [assistant]` 를 비울지~~ → 11/13 지웠습니다 (7.2).
 - ⑦ 마이그레이션 두 파일 규칙은 실데이터가 생기면 쓸 수 없습니다 (스키마를 비울 수 없음). 그 시점부터 V3 이후 파일을 허용할지 정해야 합니다.

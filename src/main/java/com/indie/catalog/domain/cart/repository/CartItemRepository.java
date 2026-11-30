@@ -14,6 +14,8 @@ public interface CartItemRepository {
 
     /** 담기 - 이미 담긴 옵션이면 수량만 바꿉니다 (담은 시각은 그대로) */
     void put(long userId, long optionId, int qty, OffsetDateTime now);
+    /** 더하기 - 이미 담긴 옵션이면 지금 수량에 더하되 합이 cap 이하일 때만. 반영한 행 수 (0 = cap 을 넘어 반영하지 않음) */
+    int add(long userId, long optionId, int qty, int cap, OffsetDateTime now);
 
     boolean delete(long userId, long optionId);
 

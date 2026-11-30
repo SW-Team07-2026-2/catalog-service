@@ -162,6 +162,22 @@ class CatalogApiTest {
                 .andExpect(jsonPath("$.result.items", hasSize(0)));
         mvc.perform(delete("/api/cart").header(USER, "77")).andExpect(status().isOk());
 
+        // 상품 화면 담기 (POST) - 다시 담으면 더함, 재고(5)를 넘으면 409 OUT_OF_STOCK. 수량 변경(PUT)의 옵션당 상한은 409 CART_FULL
+        mvc.perform(post("/api/cart/items/" + lpOption).header(USER, "77").contentType(MediaType.APPLICATION_JSON).content("{\"qty\":1}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.result.items[0].qty").value(1));
+        mvc.perform(post("/api/cart/items/" + lpOption).header(USER, "77").contentType(MediaType.APPLICATION_JSON).content("{\"qty\":1}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.result.items", hasSize(1))).andExpect(jsonPath("$.result.items[0].qty").value(2));
+        mvc.perform(post("/api/cart/items/" + lpOption).header(USER, "77").contentType(MediaType.APPLICATION_JSON).content("{\"qty\":4}"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("OUT_OF_STOCK"));
+        mvc.perform(post("/api/cart/items/" + lpOption).header(USER, "77").contentType(MediaType.APPLICATION_JSON).content("{\"qty\":0}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(post("/api/cart/items/" + lpOption).contentType(MediaType.APPLICATION_JSON).content("{\"qty\":1}"))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(put("/api/cart/items/" + lpOption).header(USER, "77").contentType(MediaType.APPLICATION_JSON).content("{\"qty\":11}"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("CART_FULL"));
+        mvc.perform(get("/api/cart").header(USER, "77")).andExpect(jsonPath("$.result.items[0].qty").value(2));   // 실패한 요청은 수량 그대로
+        mvc.perform(delete("/api/cart").header(USER, "77")).andExpect(status().isOk());
+
         // 주문 - Payment 가 닿지 않으면 503, 차감한 재고는 돌아옵니다. 옛 요청 모양(productId)은 400
         String shipping = "\"shipping\":{\"recipientName\":\"김인디\",\"phone\":\"010-1234-5678\",\"zonecode\":\"04043\",\"address\":\"서울 마포구 양화로 45\"}";
         mvc.perform(post("/api/catalog/orders").header(USER, "77").contentType(MediaType.APPLICATION_JSON)
