@@ -48,6 +48,28 @@ public class CartItemRepositoryAdapter implements CartItemRepository {
         em.detach(em.getReference(CartItemEntity.class, new CartItemEntity.Key(userId, optionId)));
     }
 
+    /**
+     * 더하기와 상한 확인을 한 문장으로 - 같은 옵션 요청이 동시에 와도 PK 행 잠금 뒤 최신 수량으로 WHERE 를 다시 봅니다.
+     * 수량이 사라지거나(마지막 쓰기만 남음) cap 을 넘지 않습니다. 새로 담는 수량(qty)은 호출하는 쪽이 cap 이하로 확인합니다
+     */
+    @Override
+    public int add(long userId, long optionId, int qty, int cap, OffsetDateTime now) {
+        int updated = em.createQuery("""
+                        insert into CartItemEntity (userId, optionId, qty, createdAt)
+                        values (:userId, :optionId, :qty, :now)
+                        on conflict (userId, optionId) do update set qty = qty + excluded.qty
+                        where qty + excluded.qty <= :cap
+                        """)
+                .setParameter("userId", userId)
+                .setParameter("optionId", optionId)
+                .setParameter("qty", qty)
+                .setParameter("now", now)
+                .setParameter("cap", cap)
+                .executeUpdate();
+        em.detach(em.getReference(CartItemEntity.class, new CartItemEntity.Key(userId, optionId)));   // put 과 같은 이유
+        return updated;
+    }
+
     @Override
     public boolean delete(long userId, long optionId) {
         return query.delete(cartItemEntity)

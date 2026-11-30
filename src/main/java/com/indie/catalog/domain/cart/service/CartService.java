@@ -10,7 +10,6 @@ import com.indie.catalog.domain.product.exception.ProductErrorCode;
 import com.indie.catalog.domain.product.repository.ProductOptionRepository;
 import com.indie.catalog.domain.product.repository.StockRepository;
 import com.indie.catalog.domain.product.service.ProductService;
-import com.indie.catalog.global.common.exception.CommonErrorCode;
 import com.indie.catalog.global.common.exception.GeneralException;
 import com.indie.catalog.global.config.CatalogProperties;
 import com.indie.catalog.global.event.UserMetrics;
@@ -27,6 +26,7 @@ import java.util.stream.Collectors;
 /**
  * 옵션별 장바구니 수량을 관리하고 사용자 변경을 행동 메트릭으로 기록합니다.
  * 재고는 조회만 하며 주문 생성 시 차감합니다. 주문 확정 시 해당 옵션을, 탈퇴 시 전체를 삭제합니다.
+ * 담기(add)와 수량 늘리기(put)는 옵션당 상한과 그 시점 재고 안에서만 됩니다 - 장바구니는 재고를 잡아 두지 않아 주문할 때 다시 확인합니다.
  */
 @Service
 public class CartService {
@@ -77,7 +77,33 @@ public class CartService {
     }
 
     /**
-     * 담기, 수량 바꾸기 - 같은 요청을 다시 보내도 결과가 같습니다 (수량은 더하지 않고 덮어씀)
+     * 담기 (상품 화면) - 이미 담긴 옵션이면 지금 수량에 더합니다. 같은 요청을 두 번 보내면 두 번 더해집니다
+     * 더한 수량이 옵션당 상한을 넘으면 CART_FULL, 재고를 넘으면 OUT_OF_STOCK. 동시에 들어와도 DB 가 한 문장으로 다시 확인합니다
+     *
+     * @param userId 조회하거나 처리할 회원 ID
+     * @param optionId 상품 옵션 ID
+     * @param qty 더할 수량
+     */
+    @Transactional
+    public CartView add(long userId, long optionId, int qty) {
+        if (qty > limits.maxQty()) throw perOptionFull();
+        if (optionRepository.findById(optionId).isEmpty()) throw new GeneralException(ProductErrorCode.OPTION_NOT_FOUND);
+        List<CartItemEntity> items = cartItemRepository.findByUserId(userId);
+        int before = qtyOf(items, optionId);
+        if (before == 0 && items.size() >= limits.maxItems()) throw itemsFull();
+        int stock = stockOf(optionId);
+        if (before + qty > limits.maxQty()) throw perOptionFull();
+        if (before + qty > stock) throw outOfStock(stock);
+        int cap = Math.min(limits.maxQty(), stock);
+        if (cartItemRepository.add(userId, optionId, qty, cap, OffsetDateTime.now(clock)) == 0) {
+            throw cap < limits.maxQty() ? outOfStock(stock) : perOptionFull();   // 그 사이 다른 요청이 먼저 늘림 -> 작은 쪽 한도에 걸림
+        }
+        return changed(userId, optionId, before);
+    }
+
+    /**
+     * 수량 바꾸기 (장바구니 화면 +/-) - 그 옵션의 최종 수량으로 덮어씁니다. 같은 요청을 다시 보내도 결과가 같습니다
+     * 늘릴 때만 재고를 봅니다 - 담은 뒤 재고가 줄었어도 줄이기, 그대로 두기는 됩니다
      *
      * @param userId 조회하거나 처리할 회원 ID
      * @param optionId 상품 옵션 ID
@@ -85,20 +111,45 @@ public class CartService {
      */
     @Transactional
     public CartView put(long userId, long optionId, int qty) {
-        if (qty > limits.maxQty()) {
-            throw new GeneralException(CommonErrorCode.INVALID_REQUEST, "상품당 최대 " + limits.maxQty() + "개까지 담을 수 있습니다");
-        }
+        if (qty > limits.maxQty()) throw perOptionFull();
         if (optionRepository.findById(optionId).isEmpty()) throw new GeneralException(ProductErrorCode.OPTION_NOT_FOUND);
         List<CartItemEntity> items = cartItemRepository.findByUserId(userId);
-        if (items.size() >= limits.maxItems() && items.stream().noneMatch(i -> i.getOptionId() == optionId)) {
-            throw new GeneralException(CartErrorCode.CART_FULL, "장바구니에는 최대 " + limits.maxItems() + "개 상품까지 담을 수 있습니다");
+        int before = qtyOf(items, optionId);
+        if (before == 0 && items.size() >= limits.maxItems()) throw itemsFull();
+        if (qty > before) {
+            int stock = stockOf(optionId);
+            if (qty > stock) throw outOfStock(stock);
         }
-        int before = items.stream().filter(i -> i.getOptionId() == optionId).mapToInt(CartItemEntity::getQty).findFirst().orElse(0);
         cartItemRepository.put(userId, optionId, qty, OffsetDateTime.now(clock));
+        return changed(userId, optionId, before);
+    }
+
+    /** 바뀐 뒤 장바구니 - 회원이 바꾼 수량을 user.metric 으로 남깁니다 */
+    private CartView changed(long userId, long optionId, int before) {
         CartView after = get(userId);
         after.items().stream().filter(l -> l.optionId() == optionId).findFirst().ifPresent(l ->
-                userMetrics.cartChanged(userId, l.productType().name(), l.productId(), optionId, before, qty));
+                userMetrics.cartChanged(userId, l.productType().name(), l.productId(), optionId, before, l.qty()));
         return after;
+    }
+
+    private static int qtyOf(List<CartItemEntity> items, long optionId) {
+        return items.stream().filter(i -> i.getOptionId() == optionId).mapToInt(CartItemEntity::getQty).findFirst().orElse(0);
+    }
+
+    private int stockOf(long optionId) {
+        return stockRepository.findAllById(List.of(optionId)).stream().findFirst().map(StockEntity::getQty).orElse(0);
+    }
+
+    private GeneralException perOptionFull() {
+        return new GeneralException(CartErrorCode.CART_FULL, "상품당 최대 " + limits.maxQty() + "개까지 담을 수 있습니다");
+    }
+
+    private GeneralException itemsFull() {
+        return new GeneralException(CartErrorCode.CART_FULL, "장바구니에는 최대 " + limits.maxItems() + "개 상품까지 담을 수 있습니다");
+    }
+
+    private static GeneralException outOfStock(int stock) {
+        return new GeneralException(ProductErrorCode.OUT_OF_STOCK, stock == 0 ? "품절된 상품입니다" : "남은 재고는 " + stock + "개입니다");
     }
 
     /**
