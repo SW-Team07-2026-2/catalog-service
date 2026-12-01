@@ -249,7 +249,7 @@ Payment 는 바꾸지 않았습니다. Payment 가 내는 `payment.cancelled` �
 
 | 메서드 · 경로 | 변경 | 내용 |
 |---|---|---|
-| `GET /api/catalog/artists` | 변경 | `genre` 파라미터가 enum 값(`INDIE_ROCK` …). 응답 `genre`(문자열) → `genres`(배열) · ✏️ 11/19 팔로우 탭: `genre` 여러 개 · `ids`(최대 200)가 다른 조건 · 페이지와 함께 동작 · `sort=ARTIST_ORDER\|UPDATED` |
+| `GET /api/catalog/artists` | 변경 | `genre` 파라미터가 enum 값(`INDIE_ROCK` …). 응답 `genre`(문자열) → `genres`(배열) · ✏️ 11/19 팔로우 탭: `genre` 여러 개 · `ids`(최대 200)가 다른 조건 · 페이지와 함께 동작 · `sort=ARTIST_ORDER\|UPDATED` · ✏️ 12/01 항목에 `gender` · `composition` (모르면 null · 목록은 캐시 없음, 상세는 그대로) |
 | `GET /api/catalog/artists/{artistId}` | 변경 | `members` 삭제 · `genre` → `genres` · `lps` → `physicalAlbums` · `goods` 항목 모양 변경 · ✏️ 11/28 `followerCount`(아래 「팔로워 수」) |
 | `GET /api/catalog/albums` | 변경 | 항목에 `genres` 추가 |
 | `GET /api/catalog/albums/{albumId}` | 변경 | `cd` · `lps` 삭제 → `physicalAlbums`. 트랙에 `genres` · `tempo` · `moods` · `emotions` · `styles` |
