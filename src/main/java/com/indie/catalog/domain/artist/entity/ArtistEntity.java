@@ -91,6 +91,8 @@ public class ArtistEntity {
     public String getName() { return name; }
     public List<Genre> getGenres() { return genres; }
     public Integer getDebutYear() { return debutYear; }
+    public ArtistGender getGender() { return gender; }
+    public ArtistComposition getComposition() { return composition; }
     public String getProfileUrl() { return profileUrl; }
     public String getBio() { return bio; }
     public long getFollowerCount() { return followerCount; }

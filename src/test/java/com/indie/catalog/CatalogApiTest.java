@@ -316,7 +316,12 @@ class CatalogApiTest {
         mvc.perform(get("/api/catalog/search/artists").param("q", "성별").param("composition", "GROUP").param("gender", "MIXED"))
                 .andExpect(jsonPath("$.result.items[*].id").value(contains((int) mixed)));
         mvc.perform(get("/api/catalog/artists").param("q", "성별").param("composition", "SOLO"))
-                .andExpect(jsonPath("$.result.items[*].id").value(contains((int) female)));
+                .andExpect(jsonPath("$.result.items[*].id").value(contains((int) female)))
+                .andExpect(jsonPath("$.result.items[0].gender").value("FEMALE"))
+                .andExpect(jsonPath("$.result.items[0].composition").value("SOLO"));
+        mvc.perform(get("/api/catalog/artists").param("q", "성별모름"))
+                .andExpect(jsonPath("$.result.items[0].gender").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.result.items[0].composition").value(org.hamcrest.Matchers.nullValue()));
         when(memberClient.follows(11L)).thenReturn(List.of(new FollowedArtist(unknown, OffsetDateTime.now(), 1),
                 new FollowedArtist(mixed, OffsetDateTime.now().minusDays(1), 1), new FollowedArtist(male, OffsetDateTime.now().minusDays(2), 1)));
         mvc.perform(get("/api/catalog/following/artists").header(USER, "11").param("composition", "GROUP"))

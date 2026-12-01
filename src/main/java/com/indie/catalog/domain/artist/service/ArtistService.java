@@ -115,6 +115,6 @@ public class ArtistService {
     }
 
     private static ArtistItem item(ArtistEntity a) {
-        return new ArtistItem(a.getId(), a.getName(), a.getGenres(), a.getDebutYear(), a.getProfileUrl());
+        return new ArtistItem(a.getId(), a.getName(), a.getGenres(), a.getDebutYear(), a.getProfileUrl(), a.getGender(), a.getComposition());
     }
 }
