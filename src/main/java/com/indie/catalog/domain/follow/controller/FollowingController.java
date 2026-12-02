@@ -1,5 +1,6 @@
 package com.indie.catalog.domain.follow.controller;
 
+import com.indie.catalog.domain.album.dto.response.AlbumSearchItem;
 import com.indie.catalog.domain.artist.dto.response.ArtistItem;
 import com.indie.catalog.domain.artist.entity.ArtistComposition;
 import com.indie.catalog.domain.artist.entity.ArtistGender;
@@ -62,7 +63,35 @@ public class FollowingController {
     }
 
     /**
+     * 팔로우한 아티스트의 앨범과 그 앨범의 피지컬 상품을 조건별로 조회합니다.
+     *
+     * @param userId 조회하거나 처리할 회원 ID
+     * @param q 검색어 (앨범 제목, 아티스트 이름)
+     * @param format 피지컬 앨범 매체 필터 목록
+     * @param minPrice 상품 최저가의 하한(원)
+     * @param maxPrice 상품 최저가의 상한(원), 150000 이상이면 상한 없음
+     * @param excludeSoldOut 품절 상품 제외 여부
+     * @param sort 목록 정렬 기준
+     * @param page 0부터 시작하는 페이지 번호
+     * @param size 페이지당 조회 개수
+     */
+    @GetMapping("/api/catalog/following/albums")
+    public ApiResponse<PageResult<AlbumSearchItem>> albums(@CurrentUser Long userId,
+                                                           @RequestParam(required = false) @Size(max = 100) String q,
+                                                           @RequestParam(required = false) List<PhysicalFormat> format,
+                                                           @RequestParam(required = false) @PositiveOrZero Integer minPrice,
+                                                           @RequestParam(required = false) @PositiveOrZero Integer maxPrice,
+                                                           @RequestParam(defaultValue = "false") boolean excludeSoldOut,
+                                                           @RequestParam(required = false) FollowSort sort,
+                                                           @RequestParam(defaultValue = "0") @PositiveOrZero int page,
+                                                           @RequestParam(required = false) Integer size) {
+        return ApiResponse.onSuccess(followingService.albums(userId, q, format, minPrice, maxPrice, excludeSoldOut, sort,
+                page, pageSize.resolve(size)));
+    }
+
+    /**
      * 팔로우한 아티스트의 피지컬 앨범을 조회합니다.
+     * 앨범 탭은 /api/catalog/following/albums 로 옮깁니다 - 이 경로는 프론트가 옮길 때까지 유지합니다.
      *
      * @param userId 조회하거나 처리할 회원 ID
      * @param q 검색어
