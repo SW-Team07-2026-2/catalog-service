@@ -108,6 +108,7 @@ public class ProductController {
 
     /**
      * 공개 피지컬 앨범 검색 결과를 반환하고 회원 검색어를 기록합니다.
+     * 앨범 탭은 /api/catalog/search/albums 로 옮깁니다 - 이 경로는 프론트, ai-service 챗봇이 옮길 때까지 유지합니다.
      *
      * @param q 검색어
      * @param format 피지컬 앨범 매체 필터 목록

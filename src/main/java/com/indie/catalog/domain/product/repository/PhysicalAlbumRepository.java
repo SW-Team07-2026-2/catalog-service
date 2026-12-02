@@ -18,6 +18,10 @@ public interface PhysicalAlbumRepository {
     /** 앨범들의 피지컬 앨범 - 발매일 최신순 */
     List<PhysicalAlbumEntity> findByAlbumIdIn(Collection<Long> albumIds);
 
+    /** 앨범들의 피지컬 앨범 중 매체, 최저가 구간, 재고 조건에 맞는 것 - 발매일 최신순. 조건이 없으면 전부 */
+    List<PhysicalAlbumEntity> findByAlbumIdIn(Collection<Long> albumIds, List<PhysicalFormat> formats, Integer minPrice,
+                                              Integer maxPrice, boolean excludeSoldOut);
+
     /** 발매 목록 - 조건은 모두 선택(null, 빈 목록). sort 없으면 발매일 최신순, 발매일 없는 항목은 뒤로 */
     List<PhysicalAlbumEntity> search(Filter filter, long offset, int limit);
 

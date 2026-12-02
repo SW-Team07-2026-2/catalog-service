@@ -255,6 +255,9 @@ Payment 는 바꾸지 않았습니다. Payment 가 내는 `payment.cancelled` �
 | `GET /api/catalog/albums/{albumId}` | 변경 | `cd` · `lps` 삭제 → `physicalAlbums`. 트랙에 `genres` · `tempo` · `moods` · `emotions` · `styles` |
 | `GET /api/catalog/lps` | **삭제** | → `GET /api/catalog/physical-albums` |
 | `GET /api/catalog/physical-albums` | **신규** | `?format=LP\|CD\|CASSETTE&from=&to=&page=&size=` — 발매일순 · ✏️ 11/18 항목에 `soldOut` · ✏️ 11/19 팔로우 탭: `format` 여러 개 · `artistIds` · `q`(상품 · 앨범 · 아티스트 이름) · `minPrice` · `maxPrice`(최저가) · `sort` |
+| `GET /api/catalog/search/albums` | ✏️ 12/02 **신규** | 앨범 탭 전체 검색 — 앨범 단위. 항목 = 앨범(`id` · `artistId` · `artistName` · `title` · `type` · `genres` · `releasedAt` · `thumbnailUrl`) + 그 앨범의 `physicalAlbums[]`(피지컬 목록 항목과 같은 모양). 파라미터는 피지컬 검색과 같음: `q`(앨범 제목 · 아티스트 이름) · `format` · `minPrice` · `maxPrice` · `excludeSoldOut` · 페이지. 실물 조건이 없으면 피지컬 없는 앨범도 나오고, 있으면 맞는 피지컬이 하나라도 있는 앨범만 · 붙는 피지컬도 맞는 것만. 신보순 · Pod 캐시 3초 · 정리 문서 `docs/v3_앨범_검색_전환.md`(워크스페이스) |
+| `GET /api/catalog/following/albums` | ✏️ 12/02 **신규** | 팔로우 탭 앨범 — 위와 같은 모양 · 조건 · `sort=RECENT_FOLLOW\|FOLLOWERS\|UPDATED`(UPDATED 는 앨범 수정 시각) |
+| `GET /api/catalog/search/physical-albums` · `/following/physical-albums` | ✏️ 12/02 유지 | 앨범 탭은 위 두 경로로 옮김. 프론트 · ai-service 챗봇이 옮길 때까지 그대로 두고 그 뒤 삭제 |
 | `GET /api/catalog/goods` | 변경 | `category` 필터 추가 (`?artistId=&category=`). 항목에 `category` · `minPrice` · ✏️ 11/18 `soldOut` (상품 단위 `price` · `qty` 없음) · ✏️ 11/19 팔로우 탭: `category` 여러 개 · `artistIds` · `q`(굿즈 · 아티스트 이름) · `minPrice` · `maxPrice`(최저가) · `sort` |
 | `GET /api/catalog/products/{productId}` | 변경 | 상품 + `options[]`(옵션별 `price` · `qty` · `soldOut`). 상품 단위 `price` · `qty` 는 없음 · ✏️ 11/26 `description`(상세 설명 · 마크다운 · 굿즈 · 판본) — 없으면 빠짐 · ✏️ 11/27 `detailImageUrls` 삭제 (이미지는 `thumbnailUrl` 하나) |
 | `GET /api/catalog/products?ids=` | 변경 | 위와 같은 모양의 목록 |
@@ -388,7 +391,7 @@ enum 파라미터에 목록 밖 값을 주면 400 입니다. 장바구니는 조
 | metricType | 언제 | targetType · targetId | metricValue | properties |
 |---|---|---|---|---|
 | CART_ADD · CART_REMOVE | `POST` · `PUT /api/cart/items/{optionId}` · `DELETE /api/cart/items/{optionId}` · `DELETE /api/cart` — 수량이 바뀐 경우만 | PHYSICAL_ALBUM · GOODS 상품 ID | 늘어난 · 줄어든 수량 | `optionId` |
-| SEARCH | `/api/catalog/search/artists` · `physical-albums` · `goods` — 로그인 · 검색어 있음 · 첫 페이지만 | 검색한 탭 · null | 1 | `keyword` |
+| SEARCH | `/api/catalog/search/artists` · `physical-albums` · `goods` · ✏️ 12/02 `albums` — 로그인 · 검색어 있음 · 첫 페이지만 | 검색한 탭(ARTIST · PHYSICAL_ALBUM · GOODS · ✏️ 12/02 ALBUM) · null | 1 | `keyword` |
 
 - 장바구니는 변경과 같은 트랜잭션입니다 — 실패한 요청은 남지 않습니다. 주문 확정 · 탈퇴로 빠지는 것은 회원이 뺀 것이 아니라 남기지 않습니다.
 - 검색은 조회가 끝난 뒤 트랜잭션을 새로 열어 outbox 에 씁니다. 같은 회원 · 탭 · 검색어는 10분 구간에 한 번 (`metricId` 를 그 값으로 정해 Member 가 한 번만 저장). 회원은 Gateway 가 붙인 `X-User-Id`(공개 경로라도 로그인했으면 붙음)로 정합니다.

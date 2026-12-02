@@ -190,6 +190,22 @@ public class ProductService {
     }
 
     /**
+     * 앨범 검색 결과에 붙일 피지컬 상품 - 매체, 최저가 구간, 재고 조건에 맞는 것만, 조건이 없으면 전부
+     *
+     * @param albumIds 조회할 앨범 ID 목록
+     * @param formats 피지컬 앨범 매체 필터 목록
+     * @param minPrice 상품 최저가의 하한(원)
+     * @param maxPrice 상품 최저가의 상한(원), 150000 이상이면 상한 없음
+     * @param excludeSoldOut 품절 상품 제외 여부
+     */
+    @Transactional(readOnly = true)
+    public List<PhysicalAlbumItem> physicalAlbumsOfAlbums(Collection<Long> albumIds, List<PhysicalFormat> formats, Integer minPrice,
+                                                          Integer maxPrice, boolean excludeSoldOut) {
+        return albumIds.isEmpty() ? List.of()
+                : physicalAlbumItems(physicalAlbumRepository.findByAlbumIdIn(albumIds, formats, minPrice, maxPrice, excludeSoldOut));
+    }
+
+    /**
      * 옵션 id -> (옵션, 상품) - 장바구니, 주문이 옵션에서 상품으로 거슬러 올라갈 때. 없는 옵션은 맵에 없습니다
      *
      * @param optionIds 조회할 옵션 ID 목록

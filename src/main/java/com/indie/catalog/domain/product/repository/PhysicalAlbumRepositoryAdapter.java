@@ -1,6 +1,7 @@
 package com.indie.catalog.domain.product.repository;
 
 import com.indie.catalog.domain.product.entity.PhysicalAlbumEntity;
+import com.indie.catalog.domain.product.entity.PhysicalFormat;
 import com.indie.catalog.global.common.util.LikePattern;
 import com.indie.catalog.global.common.util.ListFilters;
 import com.indie.catalog.global.common.util.ListSort;
@@ -41,6 +42,15 @@ public class PhysicalAlbumRepositoryAdapter implements PhysicalAlbumRepository {
     public List<PhysicalAlbumEntity> findByAlbumIdIn(Collection<Long> albumIds) {
         return query.selectFrom(physicalAlbumEntity)
                 .where(physicalAlbumEntity.albumId.in(albumIds))
+                .orderBy(physicalAlbumEntity.releasedAt.desc().nullsLast(), physicalAlbumEntity.id.desc())
+                .fetch();
+    }
+
+    @Override
+    public List<PhysicalAlbumEntity> findByAlbumIdIn(Collection<Long> albumIds, List<PhysicalFormat> formats, Integer minPrice,
+                                                     Integer maxPrice, boolean excludeSoldOut) {
+        return query.selectFrom(physicalAlbumEntity)
+                .where(physicalAlbumEntity.albumId.in(albumIds), ListFilters.physicalMatch(formats, minPrice, maxPrice, excludeSoldOut))
                 .orderBy(physicalAlbumEntity.releasedAt.desc().nullsLast(), physicalAlbumEntity.id.desc())
                 .fetch();
     }

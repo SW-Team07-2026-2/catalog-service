@@ -340,7 +340,8 @@ class CatalogApiTest {
         mvc.perform(get("/api/catalog/search/artists").param("q", limit)).andExpect(status().isOk());
         for (String path : List.of("/api/catalog/search/artists", "/api/catalog/search/physical-albums",
                 "/api/catalog/search/goods", "/api/catalog/artists", "/api/catalog/physical-albums", "/api/catalog/goods",
-                "/api/catalog/following/artists", "/api/catalog/following/physical-albums", "/api/catalog/following/goods")) {
+                "/api/catalog/following/artists", "/api/catalog/following/physical-albums", "/api/catalog/following/goods",
+                "/api/catalog/search/albums", "/api/catalog/following/albums")) {
             mvc.perform(get(path).header(USER, "11").param("q", limit + "가"))
                     .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
         }
@@ -443,6 +444,67 @@ class CatalogApiTest {
         when(memberClient.follows(9L)).thenThrow(new MemberClient.Unavailable(new java.io.IOException("connection refused")));
         mvc.perform(get("/api/catalog/following/artists").header(USER, "9")).andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.code").value("FOLLOW_UNAVAILABLE"));
+    }
+
+    /** 앨범 탭 (전체 검색, 팔로우) - 앨범 단위로 피지컬을 붙여 줌. 실물 조건이 없으면 피지컬 없는 앨범도, 있으면 맞는 피지컬이 있는 앨범과 그 피지컬만 */
+    @Test
+    void albumSearchApis() throws Exception {
+        long a = artist("al-a", "h", "앨범에이", Genre.SHOEGAZE, null, null, null);
+        long b = artist("al-b", "h", "앨범비", Genre.EMO, null, null, null);
+        ingest.upsertAlbums(List.of(new AlbumUpsert("crawler", "al-a-album", "h", a, "노을 정규", AlbumEntity.Type.ALBUM, List.of(Genre.ETC),
+                LocalDate.parse("2024-01-01"), null, List.of(), List.of(
+                        new PhysicalAlbumUpsert("al-a-lp", "h", PhysicalFormat.LP, "노을 정규 LP", LocalDate.parse("2024-02-01"), null,
+                                List.of(new OptionUpsert("블랙", VinylColor.BLACK, null, 40000, 1)), null),
+                        new PhysicalAlbumUpsert("al-a-cd", "h", PhysicalFormat.CD, "노을 정규 CD", LocalDate.parse("2024-01-01"), null,
+                                List.of(new OptionUpsert("기본", null, null, 15000, 1)), null)), null)));
+        ingest.upsertAlbums(List.of(new AlbumUpsert("crawler", "al-b-single", "h", b, "비 싱글", AlbumEntity.Type.SINGLE, List.of(Genre.ETC),
+                LocalDate.parse("2025-03-01"), null, List.of(), List.of(), null)));   // 피지컬 없는 앨범
+
+        // 실물 조건 없음 - 피지컬 없는 앨범도 신보순, 앨범마다 피지컬 전부 (발매일 최신순)
+        mvc.perform(get("/api/catalog/search/albums").param("q", "앨범")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.items[*].title").value(contains("비 싱글", "노을 정규")))
+                .andExpect(jsonPath("$.result.items[0].artistName").value("앨범비"))
+                .andExpect(jsonPath("$.result.items[0].physicalAlbums", hasSize(0)))
+                .andExpect(jsonPath("$.result.items[1].physicalAlbums[*].format").value(contains("LP", "CD")))
+                .andExpect(jsonPath("$.result.items[1].physicalAlbums[1].minPrice").value(15000));
+        mvc.perform(get("/api/catalog/search/albums").param("q", "싱글")).andExpect(jsonPath("$.result.items[*].title").value(contains("비 싱글")));
+        mvc.perform(get("/api/catalog/search/albums").param("q", "앨범").param("maxPrice", "150000"))   // 15만원 이상 = 상한 없음 = 조건 없음
+                .andExpect(jsonPath("$.result.items", hasSize(2)));
+
+        // 실물 조건 - 맞는 피지컬이 있는 앨범만, 붙는 피지컬도 맞는 것만
+        mvc.perform(get("/api/catalog/search/albums").param("q", "앨범").param("format", "CD"))
+                .andExpect(jsonPath("$.result.items[*].title").value(contains("노을 정규")))
+                .andExpect(jsonPath("$.result.items[0].physicalAlbums[*].format").value(contains("CD")));
+        mvc.perform(get("/api/catalog/search/albums").param("q", "앨범").param("maxPrice", "20000"))
+                .andExpect(jsonPath("$.result.items[0].physicalAlbums[*].name").value(contains("노을 정규 CD")));
+        mvc.perform(get("/api/catalog/search/albums").param("q", "앨범").param("minPrice", "30000"))
+                .andExpect(jsonPath("$.result.items[0].physicalAlbums[*].name").value(contains("노을 정규 LP")));
+
+        // 품절 - LP 재고 0. 품절 안 보기면 CD 만 붙고, LP 만 찾으면 앨범이 빠짐
+        jdbc.update("UPDATE stock SET qty = 0 WHERE option_id IN (SELECT o.id FROM product_option o JOIN product p ON p.id = o.product_id "
+                + "WHERE p.external_id = 'al-a-lp')");
+        mvc.perform(get("/api/catalog/search/albums").param("q", "노을"))
+                .andExpect(jsonPath("$.result.items[0].physicalAlbums[0].soldOut").value(true));
+        mvc.perform(get("/api/catalog/search/albums").param("q", "앨범").param("excludeSoldOut", "true"))
+                .andExpect(jsonPath("$.result.items[*].title").value(contains("노을 정규")))
+                .andExpect(jsonPath("$.result.items[0].physicalAlbums[*].format").value(contains("CD")));
+        mvc.perform(get("/api/catalog/search/albums").param("q", "앨범").param("format", "LP").param("excludeSoldOut", "true"))
+                .andExpect(jsonPath("$.result.items", hasSize(0)));
+        mvc.perform(get("/api/catalog/search/albums").param("minPrice", "50000").param("maxPrice", "10000")).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/catalog/search/albums").param("format", "VINYL")).andExpect(status().isBadRequest());
+
+        // 팔로우 - Member 는 최근 팔로우순(b, a), 팔로워 a 5 > b 1
+        when(memberClient.follows(21L)).thenReturn(List.of(new FollowedArtist(b, OffsetDateTime.now(), 1),
+                new FollowedArtist(a, OffsetDateTime.now().minusDays(1), 5)));
+        mvc.perform(get("/api/catalog/following/albums").header(USER, "21"))
+                .andExpect(jsonPath("$.result.items[*].title").value(contains("비 싱글", "노을 정규")))
+                .andExpect(jsonPath("$.result.items[1].physicalAlbums", hasSize(2)));
+        mvc.perform(get("/api/catalog/following/albums").header(USER, "21").param("sort", "FOLLOWERS"))
+                .andExpect(jsonPath("$.result.items[*].title").value(contains("노을 정규", "비 싱글")));
+        mvc.perform(get("/api/catalog/following/albums").header(USER, "21").param("format", "CD"))
+                .andExpect(jsonPath("$.result.items[*].title").value(contains("노을 정규")))
+                .andExpect(jsonPath("$.result.items[0].physicalAlbums[*].format").value(contains("CD")));
+        mvc.perform(get("/api/catalog/following/albums")).andExpect(status().isUnauthorized());
     }
 
     private long artist(String externalId, String name, Genre genre, GoodsUpsert goods) {
