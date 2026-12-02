@@ -1,5 +1,6 @@
 package com.indie.catalog.global.common.util;
 
+import com.indie.catalog.domain.product.entity.PhysicalFormat;
 import com.indie.catalog.global.common.exception.CommonErrorCode;
 import com.indie.catalog.global.common.exception.GeneralException;
 import com.querydsl.core.types.dsl.BooleanExpression;
@@ -11,6 +12,7 @@ import com.querydsl.jpa.JPAExpressions;
 import java.util.LinkedHashSet;
 import java.util.List;
 
+import static com.indie.catalog.domain.product.entity.QPhysicalAlbumEntity.physicalAlbumEntity;
 import static com.indie.catalog.domain.product.entity.QProductOptionEntity.productOptionEntity;
 import static com.indie.catalog.domain.product.entity.QStockEntity.stockEntity;
 
@@ -110,5 +112,19 @@ public final class ListFilters {
         return JPAExpressions.selectOne().from(productOptionEntity, stockEntity)
                 .where(productOptionEntity.productId.eq(productId), stockEntity.optionId.eq(productOptionEntity.id), stockEntity.qty.gt(0))
                 .exists();
+    }
+
+    /**
+     * 실물 음반 조건 - 매체, 최저가 구간, 재고가 한 실물에서 모두 맞을 때. 조건이 하나도 없으면 null
+     *
+     * @param formats 피지컬 앨범 매체 필터 목록
+     * @param minPrice 상품 최저가의 하한(원)
+     * @param maxPrice 상품 최저가의 상한(원), 150000 이상이면 상한 없음
+     * @param excludeSoldOut 품절 상품 제외 여부
+     */
+    public static BooleanExpression physicalMatch(List<PhysicalFormat> formats, Integer minPrice, Integer maxPrice, boolean excludeSoldOut) {
+        return Expressions.allOf(formats == null || formats.isEmpty() ? null : physicalAlbumEntity.format.in(formats),
+                lowestPriceBetween(physicalAlbumEntity.id, minPrice, maxPrice),
+                inStock(physicalAlbumEntity.id, excludeSoldOut));
     }
 }
